@@ -31,7 +31,8 @@ export function createClient(pythonPath: string, extensionPath: string, log: vsc
     documentSelector: [{ scheme: 'file', language: 'python' }],
     outputChannel: log,
     diagnosticCollectionName: 'PythonTA',
-    initializationOptions: () => serverSettings(getSettings()),
+    // pyta/status is ours, so the server only sends it to a client that asks.
+    initializationOptions: () => ({ ...serverSettings(getSettings()), statusNotifications: true }),
     synchronize: { configurationSection: SECTION },
   };
   return new LanguageClient(SECTION, 'PythonTA', serverOptions, clientOptions);

@@ -7,6 +7,7 @@ import tempfile
 import time
 from collections.abc import AsyncGenerator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import pytest_lsp
@@ -37,6 +38,27 @@ async def quiet_client(lsp_client: LanguageClient) -> AsyncGenerator[None, None]
             capabilities=types.ClientCapabilities(),
             root_uri=FIXTURES.as_uri(),
             initialization_options={"runOnOpen": False, "runOnSave": True, "configPath": ""},
+        )
+    )
+    yield
+    await lsp_client.shutdown_session()
+
+
+STATUS_NOTIFICATION = "pyta/status"
+
+
+@pytest_lsp.fixture(config=ClientServerConfig(server_command=[sys.executable, "-m", "pyta_lsp"]))
+async def status_client(lsp_client: LanguageClient) -> AsyncGenerator[None, None]:
+    await lsp_client.initialize_session(
+        types.InitializeParams(
+            capabilities=types.ClientCapabilities(),
+            root_uri=FIXTURES.as_uri(),
+            initialization_options={
+                "runOnOpen": True,
+                "runOnSave": True,
+                "configPath": "",
+                "statusNotifications": True,
+            },
         )
     )
     yield
@@ -1277,3 +1299,97 @@ def test_a_staged_file_named_after_a_stdlib_module_is_not_imported(tmp_path) -> 
 
     assert not marker.exists(), f"the staged copy was imported from {outcome['listing']}"
     assert json.loads(outcome["proc"].stdout)["ok"] is True, outcome["proc"].stdout
+
+
+async def test_a_client_that_did_not_ask_gets_no_status_notifications(client: LanguageClient) -> None:
+    # pyta/status is ours, not LSP. Zed has no handler for it and logs every one
+    # as an unhandled notification, twice per check.
+    status = client.protocol.wait_for_notification(STATUS_NOTIFICATION)
+
+    uri = _open(client, "no_config.py")
+    await client.wait_for_notification(types.TEXT_DOCUMENT_PUBLISH_DIAGNOSTICS)
+
+    assert client.diagnostics[uri]
+    # The checking status goes out before the diagnostics on the same stream, so
+    # one that was sent has already landed by now.
+    assert not status.done(), "the server sent pyta/status to a client that never asked for it"
+
+
+async def test_a_client_that_asked_still_gets_status_notifications(status_client: LanguageClient) -> None:
+    import asyncio
+
+    statuses: list[tuple[str, str, int | None]] = []
+    done = asyncio.Event()
+
+    @status_client.feature(STATUS_NOTIFICATION)
+    def on_status(params: Any) -> None:
+        statuses.append((params.uri, params.state, params.count))
+        if params.state == "done":
+            done.set()
+
+    uri = _open(status_client, "no_config.py")
+    await asyncio.wait_for(done.wait(), timeout=60)
+
+    count = len(status_client.diagnostics[uri])
+    assert count > 0
+    assert statuses == [(uri, "checking", None), (uri, "done", count)]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (None, False),
+        ("nonsense", False),
+        ({"runOnOpen": True, "runOnSave": True, "configPath": ""}, False),
+        ({"statusNotifications": False}, False),
+        ({"statusNotifications": True}, True),
+        ({"pythonta": {"statusNotifications": True}}, True),
+    ],
+)
+def test_status_notifications_are_off_unless_the_initialization_options_ask(options: Any, expected: bool) -> None:
+    from pyta_lsp import server as srv
+
+    ls = srv.PytaLanguageServer()
+    sent: list = []
+    ls.protocol.notify = lambda method, params=None: sent.append((method, params))  # type: ignore[method-assign]
+    try:
+        srv.on_initialize(
+            ls, types.InitializeParams(capabilities=types.ClientCapabilities(), initialization_options=options)
+        )
+        ls.notify_status("file:///tmp/a1.py", "done", 2)
+    finally:
+        ls.stop_checks()
+
+    wanted = [(STATUS_NOTIFICATION, {"uri": "file:///tmp/a1.py", "state": "done", "count": 2})]
+    assert sent == (wanted if expected else [])
+
+
+def test_a_configuration_change_does_not_switch_status_notifications_off() -> None:
+    # did_change_configuration replaces the settings wholesale. The opt in comes
+    # with initialize only, so a client that asked would lose its status bar the
+    # first time the user touched a setting.
+    from concurrent.futures import Future
+
+    from pyta_lsp import server as srv
+
+    ls = srv.PytaLanguageServer()
+    sent: list = []
+    ls.protocol.notify = lambda method, params=None: sent.append((method, params))  # type: ignore[method-assign]
+    answer: Future = Future()
+    answer.set_result([{"runOnSave": False, "runOnOpen": True, "configPath": ""}])
+    ls.workspace_configuration = lambda params: answer  # type: ignore[method-assign]
+    try:
+        srv.on_initialize(
+            ls,
+            types.InitializeParams(
+                capabilities=types.ClientCapabilities(),
+                initialization_options={"runOnSave": True, "statusNotifications": True},
+            ),
+        )
+        srv.did_change_configuration(ls, types.DidChangeConfigurationParams(settings=None))
+        ls.notify_status("file:///tmp/a1.py", "checking")
+    finally:
+        ls.stop_checks()
+
+    assert ls.settings.run_on_save is False, "the configuration change never landed"
+    assert sent == [(STATUS_NOTIFICATION, {"uri": "file:///tmp/a1.py", "state": "checking", "count": None})]

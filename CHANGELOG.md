@@ -6,6 +6,7 @@
 - Each release now also attaches `pyta-lsp-server-<version>.tar.gz`: the checker and PythonTA as one `libs` directory, for Zed and any other LSP editor.
 - The server can be started from any directory, including a project root holding a file named after a standard-library module, on every supported Python, when started the way the Zed extension does (the `SERVER_LAUNCHER` line in `scripts/bundle.py`). The VS Code extension has always started the server inside its own folder, so it needs no change there.
 - On Python 3.10, a module inside a package is checked even when the package folder holds a student file named after a standard-library module such as `types.py`; before, every check of that file failed. This applies to the VS Code extension too.
+- The Zed log is no longer filled with "unhandled notification pyta/status" lines: the server sends its status updates only to a client that asks for them, which the VS Code extension does for its status bar.
 
 ## 0.1.0 — 2026-09-22
 
