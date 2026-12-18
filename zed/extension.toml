@@ -1,5 +1,5 @@
 id = "pyta-lsp"
-name = "PythonTA"
+name = "Python TA"
 version = "0.1.0"
 schema_version = 1
 authors = ["ThePong"]

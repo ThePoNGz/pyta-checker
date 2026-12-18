@@ -1,4 +1,4 @@
-# PythonTA for Zed
+# Python TA for Zed
 
 See exactly what [PythonTA](https://www.cs.toronto.edu/~david/pyta/) will flag, as squiggles in Zed. The extension runs the same language server as the [VS Code extension](https://github.com/ThePoNGz/pyta-checker), so the `check_all(config=...)` block at the end of a course file is honoured and the grader's config is the one you see.
 
@@ -12,8 +12,6 @@ The extension is not in the Zed extension registry yet, so install it as a dev e
 2. Clone https://github.com/ThePoNGz/pyta-checker.
 3. In Zed, open the Extensions page (`zed: extensions`), click **Install Dev Extension**, and pick the `zed/` folder of the checkout.
 4. Open a Python file. The first time, the extension downloads the server (PythonTA and everything it needs) from the latest GitHub release of pyta-checker into Zed's work directory for the extension. Nothing is installed into your Python.
-
-Until a release newer than v0.1.0 is tagged there is no server to download, and the extension says so. In the meantime build the server yourself with `python scripts/bundle.py build` in the checkout and set `serverDir` (below) to its `bundled/libs`.
 
 You need Python 3.10 or newer. The extension looks for it in this order: the `interpreter` setting, `.venv/bin/python` (`.venv\Scripts\python.exe` on Windows) in the project, then `python3` and `python` on your PATH (on Windows `python`, `python3`, then the `py` launcher). The first one that runs and is 3.10 or newer is used; older or broken ones are skipped and listed if nothing fits. Zed does not hand its selected Python toolchain to extensions, so set `interpreter` if the one it finds is not the one you want. On macOS and Linux a pyenv shim resolves the version your project pins. pyenv-win, asdf and mise shims do not (they answer from Zed's own directory), so with those set `interpreter` to the real interpreter path.
 
