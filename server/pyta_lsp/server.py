@@ -26,12 +26,21 @@ from .diagnostics import (
     split_lines,
     to_diagnostic,
 )
+from .paths import module_launcher
 from .scheduler import GENERATION_KEY, CheckScheduler
 
 log = logging.getLogger("pyta_lsp")
 STATUS_NOTIFICATION = "pyta/status"
 CHECK_COMMAND = "pyta.check"
 CONFIG_SECTION = "pythonta"
+
+
+def settings_section(data: Any) -> dict[str, Any]:
+    """The options out of whatever the client sent, flat or nested, else none."""
+    if not isinstance(data, dict):
+        return {}
+    nested = data.get(CONFIG_SECTION)
+    return nested if isinstance(nested, dict) else data
 
 
 @dataclass
@@ -51,9 +60,7 @@ class Settings:
     @classmethod
     def from_dict(cls, data: Any) -> "Settings":
         """Read settings out of whatever the client sent, flat or nested, else defaults."""
-        if not isinstance(data, dict):
-            return cls()
-        section = data.get(CONFIG_SECTION) if isinstance(data.get(CONFIG_SECTION), dict) else data
+        section = settings_section(data)
         return cls(
             run_on_save=bool(section.get("runOnSave", True)),
             run_on_open=bool(section.get("runOnOpen", True)),
@@ -173,6 +180,7 @@ class PytaLanguageServer(LanguageServer):
         settings: the client settings we honour.
         scheduler: runs the runner subprocesses and decides which result is current.
         workspace_folders: the open folders, used to resolve a relative configPath.
+        status_notifications: the client asked for pyta/status when it initialized.
         _checks: the thread pool checks run on, kept away from the pygls pool.
     """
 
@@ -181,6 +189,9 @@ class PytaLanguageServer(LanguageServer):
         self.settings = Settings()
         self.scheduler = CheckScheduler()
         self.workspace_folders: list[str] = []
+        # Not in Settings, because a configuration change replaces those wholesale
+        # and the client only says this once.
+        self.status_notifications = False
         # Checks get their own pool. The pygls pool also serves the stdin reader,
         # so a burst of opens running there can stall every later message until a
         # subprocess finishes. Queued work waits here instead.
@@ -218,6 +229,9 @@ class PytaLanguageServer(LanguageServer):
         return thread
 
     def notify_status(self, uri: str, state: str, count: int | None = None) -> None:
+        # Our own notification, and a client with no handler for it logs every one.
+        if not self.status_notifications:
+            return
         self.protocol.notify(STATUS_NOTIFICATION, {"uri": uri, "state": state, "count": count})
 
     def log_to_client(self, message: str, level: types.MessageType = types.MessageType.Log) -> None:
@@ -337,16 +351,19 @@ class PytaLanguageServer(LanguageServer):
                             "checking without it",
                             types.MessageType.Warning,
                         )
-            argv = [sys.executable, "-m", "pyta_lsp.runner", target, "--source-dir", source_dir]
+            # Not -m: for a package module the runner starts in the package
+            # directory, and -m would put it on sys.path before runpy imports
+            # anything, so a student types.py there would run on 3.10.
+            argv = [sys.executable, *module_launcher("pyta_lsp.runner"), target, "--source-dir", source_dir]
             if self.settings.config_path:
                 argv += ["--config", self.settings.config_path]
                 root = select_workspace_root(self.workspace_folders, path)
                 if root:
                     argv += ["--workspace-root", root]
-            # On 3.10 PYTHONSAFEPATH does nothing, so sys.path[0] is whatever the
-            # runner is spawned in. For a staged check that is the staging root, which
-            # holds one subdirectory and nothing importable. For a package module,
-            # which has to stay put, it is the package directory.
+            # The launcher keeps the spawn directory off sys.path, and the staging
+            # root holds one subdirectory and nothing importable anyway. A package
+            # module has to stay put, so its runner starts in the package directory,
+            # where mypy can shorten the paths it reports.
             spawn_dir = staging if staging is not None else os.path.dirname(target)
             result = self.scheduler.run(uri, argv, spawn_dir, generation)
         finally:
@@ -392,6 +409,8 @@ server = PytaLanguageServer()
 @server.feature(types.INITIALIZE)
 def on_initialize(ls: PytaLanguageServer, params: types.InitializeParams) -> None:
     ls.settings = Settings.from_dict(params.initialization_options)
+    options = settings_section(params.initialization_options)
+    ls.status_notifications = bool(options.get("statusNotifications", False))
     folders = params.workspace_folders or []
     roots = [uris.to_fs_path(folder.uri) for folder in folders]
     if not roots and params.root_uri:
